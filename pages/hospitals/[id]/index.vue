@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useNuxtApp } from '#app'
 import { useHospitalsStore } from '@/stores/hospitals'
@@ -333,6 +333,23 @@ async function deleteAdmin() {
   }
 }
 
+// Seeders of the last seeding run that failed, with their error.
+const failedSeeders = computed(() =>
+  Object.entries(store.lastSeedResult?.results || {})
+    .filter(([, r]) => !r.success)
+    .map(([name, r]) => ({ name, error: r.error || 'Failed (no error message returned)' })),
+)
+
+function formatWait(seconds: number) {
+  const m = Math.floor(seconds / 60)
+  const s = String(seconds % 60).padStart(2, '0')
+  return `${m}:${s}`
+}
+
+// Stop polling when leaving the hospital pages entirely; the run id stays
+// in sessionStorage, so coming back re-attaches.
+onBeforeUnmount(() => store.resetSeeding())
+
 // `[id]/index.vue` is reused (not remounted) when navigating from one hospital's
 // detail page straight to another's, since both match this same route —
 // watch the param directly rather than relying on onMounted alone, or the
@@ -344,6 +361,10 @@ watch(
   (newId) => {
     store.lastAdminProvisionResult = null
     store.lastAdminUpdateResult = null
+    // Drop the previous hospital's seed state (and stop its polling), then
+    // re-attach to a run started for this hospital earlier in the session.
+    store.resetSeeding()
+    store.resumeSeeding(newId)
     showAdminPassword.value = false
     showUpdatedAdminPassword.value = false
     editAdminDialog.value = false
@@ -550,11 +571,32 @@ watch(
                   Reference data seeded — {{ Object.values(store.lastSeedResult.results || {}).filter(r => r.success).length }}
                   of {{ Object.keys(store.lastSeedResult.results || {}).length }} seeders succeeded.
                 </v-alert>
+                <v-alert v-else-if="store.seedError" type="error" variant="tonal" class="mb-3" :text="store.seedError" />
 
-                <v-btn color="primary" variant="tonal" prepend-icon="mdi-seed-outline"
-                  :loading="store.seeding" @click="store.seedReferenceData(id)">
-                  Seed Facility
-                </v-btn>
+                <!-- Which seeders failed, and why — a partial failure used to hide behind "2 of 3 succeeded". -->
+                <v-list v-if="failedSeeders.length" density="compact" class="mb-3 py-0">
+                  <v-list-item v-for="s in failedSeeders" :key="s.name" prepend-icon="mdi-alert-circle-outline"
+                    :title="s.name" :subtitle="s.error" />
+                </v-list>
+
+                <v-alert v-if="store.seedPhase === 'no-worker'" type="warning" variant="tonal" class="mb-3">
+                  No queue worker is running, so seeding can't start. Ask ops to check the
+                  <code>manage-queue</code> service. The run starts as soon as a worker is back.
+                </v-alert>
+
+                <div class="d-flex align-center flex-wrap ga-3">
+                  <v-btn color="primary" variant="tonal" prepend-icon="mdi-seed-outline"
+                    :loading="store.seeding" @click="store.seedReferenceData(id)">
+                    Seed Facility
+                  </v-btn>
+                  <span v-if="store.seeding && store.seedPhase === 'running'" class="text-body-2 textSecondary">
+                    Running…
+                  </span>
+                  <span v-else-if="store.seeding && store.seedPhase" class="text-body-2 textSecondary">
+                    Queued, waiting for a worker<template v-if="store.seedWaitingSeconds != null">
+                      ({{ formatWait(store.seedWaitingSeconds) }})</template>…
+                  </span>
+                </div>
               </template>
               <template v-else>
                 <v-chip color="warning" variant="flat" label class="mb-2">Not provisioned in core-service</v-chip>

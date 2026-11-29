@@ -444,17 +444,28 @@ export interface SeedReferenceDataResponse {
   message: string
   seeding_run_id: number
   status: SeedingRunStatus
+  // true when a run was already in flight for this hospital and the API
+  // returned it instead of queueing a duplicate.
+  reused?: boolean
 }
 
 export type SeedingRunStatus = 'pending' | 'running' | 'success' | 'failed'
+
+// UI-side phase of an in-flight run.
+export type SeedPhase = 'waiting' | 'no-worker' | 'running'
 
 export interface SeedingStatusResponse {
   seeding_run_id: number
   status: SeedingRunStatus
   results: Record<string, { success: boolean; ms?: number; error?: string }> | null
   error: string | null
+  created_at?: string | null
   started_at: string | null
   finished_at: string | null
+  // Only while pending: seconds since queued, and whether any queue worker
+  // is alive to pick it up (false = the run cannot start).
+  waiting_seconds?: number | null
+  worker_alive?: boolean | null
 }
 
 // Vuetify chip colors per enum value (used in list + detail views).
