@@ -189,6 +189,23 @@ export interface SystemRelease {
   notes: string | null
   active: boolean
   protected: boolean
+  // Whether facilities can be moved to it from a hospital's page.
+  selectable?: boolean
+  // The system's default release (regular): only facilities on it can be moved.
+  default?: boolean
+}
+
+// A terminal hospital's facility, as core-service has it. code is its code
+// there (typed to confirm a release change); release_mode and code are
+// absent on a core-service that predates releases.
+export interface TerminalFacility {
+  id: number
+  name: string
+  code?: string | null
+  mfl_code: string | null
+  status: string | null
+  release_mode?: string | null
+  created_at?: string | null
 }
 
 // GET /hospitals/terminal/{target}/{coreOrgId} — one terminal hospital as
@@ -218,7 +235,7 @@ export interface TerminalHospitalDetail {
     created_at?: string | null
     updated_at?: string | null
   }
-  facilities: { id: number; name: string; mfl_code: string | null; status: string | null; release_mode?: string | null; created_at?: string | null }[] | null
+  facilities: TerminalFacility[] | null
   users: { total: number; active: number } | null
   admins: {
     id: number; name: string; username: string | null; email: string | null
@@ -444,17 +461,28 @@ export interface SeedReferenceDataResponse {
   message: string
   seeding_run_id: number
   status: SeedingRunStatus
+  // true when a run was already in flight for this hospital and the API
+  // returned it instead of queueing a duplicate.
+  reused?: boolean
 }
 
 export type SeedingRunStatus = 'pending' | 'running' | 'success' | 'failed'
+
+// UI-side phase of an in-flight run.
+export type SeedPhase = 'waiting' | 'no-worker' | 'running'
 
 export interface SeedingStatusResponse {
   seeding_run_id: number
   status: SeedingRunStatus
   results: Record<string, { success: boolean; ms?: number; error?: string }> | null
   error: string | null
+  created_at?: string | null
   started_at: string | null
   finished_at: string | null
+  // Only while pending: seconds since queued, and whether any queue worker
+  // is alive to pick it up (false = the run cannot start).
+  waiting_seconds?: number | null
+  worker_alive?: boolean | null
 }
 
 // Vuetify chip colors per enum value (used in list + detail views).
