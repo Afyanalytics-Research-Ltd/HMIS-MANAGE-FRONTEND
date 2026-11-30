@@ -17,6 +17,7 @@ const PERMISSION_LABELS: Record<string, string> = {
   read_products: 'Read products & stores',
   write_product_prices: 'Update prices / create products',
   write_stock: 'Update stock (quantity, batch, expiry)',
+  write_stock_counts: 'Apply stock takes (BC journal counts)',
 }
 
 const credentials = ref<ApiCredential[]>([])
