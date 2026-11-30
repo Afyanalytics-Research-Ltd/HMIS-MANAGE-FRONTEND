@@ -32,8 +32,17 @@ export default defineNuxtConfig({
   app: {
     head: {
       title:
-        "Afyanalytics"
+        "Afyanalytics",
+      // There is no public/favicon.ico, so browsers' default /favicon.ico request 404s.
+      link: [{ rel: "icon", type: "image/png", href: "/images/landingpage/favicon.png" }],
     },
+  },
+
+  // The app manifest makes the client fetch /_nuxt/builds/latest.json in
+  // the background to detect new deploys. Nothing here uses it, and on flaky
+  // networks those fetches fill the console with ERR_NAME_NOT_RESOLVED.
+  experimental: {
+    appManifest: false,
   },
 
   // Nitro configuration
