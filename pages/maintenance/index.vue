@@ -14,8 +14,8 @@ import {
  * This screen replaces a developer editing maintenance.json on every frontend
  * server and redeploying. What is saved here is served to every HMIS frontend
  * by the public /api/v1/maintenance endpoint and acted on by open tabs within
- * a minute — so a full window takes the hospital system offline for everyone
- * but a bypassing superadmin. The end time shown under the minutes in the
+ * a minute — so a full window takes the hospital system offline for everyone.
+ * The end time shown under the minutes in the
  * dialog exists to make that unambiguous before anything is saved.
  *
  * Every time is East Africa Time. The control plane's clock drives the
@@ -165,6 +165,8 @@ onBeforeUnmount(() => { clearInterval(clockTimer); clearInterval(pollTimer) })
 
 /** Longest window the dialog accepts: a week. */
 const MAX_MINUTES = 7 * 24 * 60
+/** The longest the "upgrade complete" notice may show (the API refuses more). */
+const MAX_NOTICE_MINUTES = 1440
 
 /**
  * What users read when no message is typed: the HMIS's own text for each mode
@@ -182,8 +184,8 @@ const editingId = computed(() => editing.value?.id ?? null)
 /** A running window keeps its start. */
 const editingRunning = computed(() => !!editing.value && phaseOf(editing.value, now.value) === 'lock')
 const formError = ref('')
-/** How long users see "upgrade complete"; 30 for a new window, kept as it is when one is edited. */
-const noticeAfterMinutes = ref(30)
+/** How long users see "upgrade complete" after the window ends. */
+const noticeAfterMinutes = ref<number | string>(30)
 /** The earliest start a new window may be given, read when the dialog opens. */
 const minStart = ref('')
 
@@ -193,7 +195,6 @@ const form = reactive({
   startAt: '',
   durationMinutes: 120 as number | string,
   message: '',
-  allowSuperadminBypass: true,
 })
 
 const dialogTitle = computed(() =>
@@ -227,6 +228,13 @@ const startError = computed(() => {
 
 const durationError = computed(() => (minutes.value ? '' : 'Enter the number of minutes.'))
 
+const noticeError = computed(() => {
+  const n = Number(noticeAfterMinutes.value)
+  return noticeAfterMinutes.value !== '' && Number.isInteger(n) && n >= 0 && n <= MAX_NOTICE_MINUTES
+    ? ''
+    : `Enter 0 to ${MAX_NOTICE_MINUTES} minutes.`
+})
+
 /** Only a running window can end in the past: its start is already behind it. */
 const endError = computed(() =>
   editingRunning.value && endIso.value && Date.parse(endIso.value) <= now.value
@@ -234,7 +242,7 @@ const endError = computed(() =>
     : '',
 )
 
-const canSave = computed(() => !!startIso.value && !!endIso.value && !startError.value && !durationError.value && !endError.value)
+const canSave = computed(() => !!startIso.value && !!endIso.value && !startError.value && !durationError.value && !endError.value && !noticeError.value)
 
 function openCreate(startNow: boolean) {
   editing.value = null
@@ -247,7 +255,6 @@ function openCreate(startNow: boolean) {
     startAt: isoToLocal(new Date(now.value + 60 * MINUTE)),
     durationMinutes: 120,
     message: '',
-    allowSuperadminBypass: true,
   })
   dialog.value = true
 }
@@ -263,7 +270,6 @@ function openEdit(w: MaintenanceWindow) {
     startAt: isoToLocal(w.start),
     durationMinutes: Math.round((Date.parse(w.end) - Date.parse(w.start)) / MINUTE),
     message: w.message ?? '',
-    allowSuperadminBypass: w.allowSuperadminBypass,
   })
   dialog.value = true
 }
@@ -271,7 +277,7 @@ function openEdit(w: MaintenanceWindow) {
 async function save() {
   formError.value = ''
   if (!canSave.value) {
-    formError.value = startError.value || durationError.value || endError.value || 'Set when the window starts and how long it lasts.'
+    formError.value = startError.value || durationError.value || endError.value || noticeError.value || 'Set when the window starts and how long it lasts.'
     return
   }
 
@@ -283,9 +289,8 @@ async function save() {
       mode: form.mode,
       starts_at: new Date(startIso.value).toISOString(),
       ends_at: new Date(endIso.value).toISOString(),
-      notice_after_minutes: noticeAfterMinutes.value,
+      notice_after_minutes: Number(noticeAfterMinutes.value),
       message: form.message.trim() || null,
-      allow_superadmin_bypass: form.allowSuperadminBypass,
     }
 
     if (editingId.value === null) {
@@ -402,9 +407,7 @@ function outcomeOf(w: MaintenanceWindow) {
           <p v-if="current.message" class="textSecondary mb-1 mt-1">“{{ current.message }}”</p>
           <p class="textSecondary text-body-2 mb-0">
             <template v-if="current.mode === 'full'">
-              Full lockout.
-              <template v-if="current.allowSuperadminBypass">Superadmins can still get in.</template>
-              <template v-else>Nobody can get in, superadmins included.</template>
+              Full lockout. Nobody can get in.
             </template>
             <template v-else>Partial — everyone keeps working behind a warning banner.</template>
           </p>
@@ -545,21 +548,22 @@ function outcomeOf(w: MaintenanceWindow) {
             class="mb-4"
           />
 
+          <v-text-field
+            v-model.number="noticeAfterMinutes"
+            type="number" min="0" :max="MAX_NOTICE_MINUTES"
+            label="Show “upgrade complete” for"
+            suffix="minutes"
+            variant="outlined" density="compact"
+            :error-messages="noticeError"
+            class="mb-4"
+          />
+
           <v-textarea
             v-model="form.message"
             label="Message to users (optional)"
             :placeholder="STATIC_MESSAGE[form.mode]" persistent-placeholder
             variant="outlined" density="compact" rows="3" counter="500" maxlength="500"
           />
-          <v-checkbox
-            v-if="form.mode === 'full'"
-            v-model="form.allowSuperadminBypass"
-            density="compact" hide-details
-            label="Let superadmins keep working during the lockout"
-          />
-          <p v-if="form.mode === 'full' && !form.allowSuperadminBypass" class="text-body-2 text-error mb-0 mt-1">
-            Nobody will be able to reach the HMIS, including you.
-          </p>
 
           <v-alert v-if="formError" type="error" variant="tonal" density="compact" class="mt-4">
             {{ formError }}
@@ -594,9 +598,7 @@ function outcomeOf(w: MaintenanceWindow) {
           </div>
           <div class="mb-2">
             <template v-if="viewing.mode === 'full'">
-              Full lockout.
-              <template v-if="viewing.allowSuperadminBypass">Superadmins can still get in.</template>
-              <template v-else>Nobody can get in, superadmins included.</template>
+              Full lockout. Nobody can get in.
             </template>
             <template v-else>Partial: everyone keeps working behind a warning banner.</template>
           </div>
