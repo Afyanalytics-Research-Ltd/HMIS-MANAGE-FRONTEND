@@ -15,8 +15,8 @@ import {
  * server and redeploying. What is saved here is served to every HMIS frontend
  * by the public /api/v1/maintenance endpoint and acted on by open tabs within
  * a minute — so a full window takes the hospital system offline for everyone
- * but a bypassing superadmin. The preview line in the dialog exists to make
- * that completely unambiguous before anything is saved.
+ * but a bypassing superadmin. The end time shown under the minutes in the
+ * dialog exists to make that unambiguous before anything is saved.
  *
  * Every time is East Africa Time. The control plane's clock drives the
  * countdown, so a wrong device clock cannot mislead the operator.
@@ -163,26 +163,35 @@ onBeforeUnmount(() => { clearInterval(clockTimer); clearInterval(pollTimer) })
 
 // ── The dialog ────────────────────────────────────────────────────────────
 
-const DURATIONS = [
-  { label: '30 min', minutes: 30 },
-  { label: '1 hour', minutes: 60 },
-  { label: '2 hours', minutes: 120 },
-  { label: '4 hours', minutes: 240 },
-  { label: '8 hours', minutes: 480 },
-  { label: 'Custom…', minutes: 0 },
-]
+/** Longest window the dialog accepts: a week. */
+const MAX_MINUTES = 7 * 24 * 60
+
+/**
+ * What users read when no message is typed: the HMIS's own text for each mode
+ * (MaintenanceLockout.vue and MaintenanceStatusBar.vue). Shown as the placeholder.
+ */
+const STATIC_MESSAGE = {
+  full: 'The system is undergoing technical maintenance and is not accessible during this window. We apologize for any inconvenience and thank you for your patience.',
+  partial: 'Some features may be slow or briefly unavailable.',
+} as const
 
 const dialog = ref(false)
-const editingId = ref<number | null>(null)
+/** The window being edited; null while a new one is being made. */
+const editing = ref<MaintenanceWindow | null>(null)
+const editingId = computed(() => editing.value?.id ?? null)
+/** A running window keeps its start. */
+const editingRunning = computed(() => !!editing.value && phaseOf(editing.value, now.value) === 'lock')
 const formError = ref('')
+/** How long users see "upgrade complete"; 30 for a new window, kept as it is when one is edited. */
+const noticeAfterMinutes = ref(30)
+/** The earliest start a new window may be given, read when the dialog opens. */
+const minStart = ref('')
 
 const form = reactive({
   mode: 'full' as MaintenanceMode,
   startNow: true,
   startAt: '',
-  durationMinutes: 120,
-  endAt: '',
-  noticeAfterMinutes: 30,
+  durationMinutes: 120 as number | string,
   message: '',
   allowSuperadminBypass: true,
 })
@@ -190,64 +199,69 @@ const form = reactive({
 const dialogTitle = computed(() =>
   editingId.value === null
     ? (form.startNow ? 'Activate maintenance now' : 'Schedule a maintenance window')
-    : (isRunning.value ? 'Change the running window' : 'Edit the scheduled window'),
+    : (editingRunning.value ? 'Change the running window' : 'Edit the scheduled window'),
 )
 
 const startIso = computed(() => {
   if (editingId.value === null && form.startNow) return new Date(now.value).toISOString()
-  if (editingId.value !== null && isRunning.value && current.value) return current.value.start
+  if (editing.value && editingRunning.value) return editing.value.start
   return form.startAt ? localToIso(form.startAt) : ''
 })
 
-const endIso = computed(() => {
-  if (!startIso.value) return ''
-  if (form.durationMinutes > 0) {
-    return new Date(Date.parse(startIso.value) + form.durationMinutes * MINUTE).toISOString()
-  }
-  return form.endAt ? localToIso(form.endAt) : ''
+/** The minutes typed, or 0 when that is not a whole number of minutes in range. */
+const minutes = computed(() => {
+  const m = Number(form.durationMinutes)
+  return form.durationMinutes !== '' && Number.isInteger(m) && m >= 1 && m <= MAX_MINUTES ? m : 0
 })
 
-/** Spelled out in full, because this is the moment before the hospital goes dark. */
-const preview = computed(() => {
-  if (!startIso.value || !endIso.value) return ''
-  const span = `${fmtDateTime(startIso.value)} → ${fmtTime(endIso.value)} EAT (${humanDuration(Date.parse(endIso.value) - Date.parse(startIso.value))})`
-  const who = form.mode === 'full'
-    ? (form.allowSuperadminBypass
-        ? 'Every user is locked out of the HMIS. Superadmins keep working, behind a warning bar.'
-        : 'Every user is locked out of the HMIS, superadmins included.')
-    : 'Everyone keeps full access. A warning banner stays on screen for the whole window.'
-  const warn = `From now until it starts, users see an advance-notice dialog and a top-bar chip. For ${form.noticeAfterMinutes} minutes afterwards they see "upgrade complete".`
-  return `${span}\n${who}\n${warn}`
+/** The end follows from the start and the minutes. */
+const endIso = computed(() =>
+  startIso.value && minutes.value ? new Date(Date.parse(startIso.value) + minutes.value * MINUTE).toISOString() : '',
+)
+
+const startError = computed(() => {
+  if (editing.value ? editingRunning.value : form.startNow) return ''
+  if (!form.startAt) return 'Pick when it starts.'
+  return Date.parse(localToIso(form.startAt)) < now.value ? 'That time has already passed.' : ''
 })
+
+const durationError = computed(() => (minutes.value ? '' : 'Enter the number of minutes.'))
+
+/** Only a running window can end in the past: its start is already behind it. */
+const endError = computed(() =>
+  editingRunning.value && endIso.value && Date.parse(endIso.value) <= now.value
+    ? 'That end has already passed. Use End maintenance now.'
+    : '',
+)
+
+const canSave = computed(() => !!startIso.value && !!endIso.value && !startError.value && !durationError.value && !endError.value)
 
 function openCreate(startNow: boolean) {
-  editingId.value = null
+  editing.value = null
   formError.value = ''
+  noticeAfterMinutes.value = 30
+  minStart.value = isoToLocal(new Date(now.value))
   Object.assign(form, {
     mode: 'full',
     startNow,
     startAt: isoToLocal(new Date(now.value + 60 * MINUTE)),
     durationMinutes: 120,
-    endAt: isoToLocal(new Date(now.value + 180 * MINUTE)),
-    noticeAfterMinutes: 30,
     message: '',
     allowSuperadminBypass: true,
   })
   dialog.value = true
 }
 
-function openEdit() {
-  const w = current.value
-  if (!w) return
-  editingId.value = w.id
+function openEdit(w: MaintenanceWindow) {
+  editing.value = w
   formError.value = ''
+  noticeAfterMinutes.value = w.noticeAfterMinutes
+  minStart.value = isoToLocal(new Date(now.value))
   Object.assign(form, {
     mode: w.mode,
     startNow: false,
     startAt: isoToLocal(w.start),
-    durationMinutes: 0, // editing works off an explicit end time
-    endAt: isoToLocal(w.end),
-    noticeAfterMinutes: w.noticeAfterMinutes,
+    durationMinutes: Math.round((Date.parse(w.end) - Date.parse(w.start)) / MINUTE),
     message: w.message ?? '',
     allowSuperadminBypass: w.allowSuperadminBypass,
   })
@@ -256,22 +270,20 @@ function openEdit() {
 
 async function save() {
   formError.value = ''
-  if (!startIso.value || !endIso.value) {
-    formError.value = 'Set when the window starts and ends.'
-    return
-  }
-  if (Date.parse(endIso.value) <= Date.parse(startIso.value)) {
-    formError.value = 'The window has to end after it starts.'
+  if (!canSave.value) {
+    formError.value = startError.value || durationError.value || endError.value || 'Set when the window starts and how long it lasts.'
     return
   }
 
   saving.value = true
   try {
+    // Both times as UTC instants (Z). The console used to send +03:00 for a typed start and Z for the end, and an
+    // older Manage stores a time's own digits without converting them.
     const payload = {
       mode: form.mode,
-      starts_at: startIso.value,
-      ends_at: endIso.value,
-      notice_after_minutes: form.noticeAfterMinutes,
+      starts_at: new Date(startIso.value).toISOString(),
+      ends_at: new Date(endIso.value).toISOString(),
+      notice_after_minutes: noticeAfterMinutes.value,
       message: form.message.trim() || null,
       allow_superadmin_bypass: form.allowSuperadminBypass,
     }
@@ -282,7 +294,7 @@ async function save() {
     } else {
       // A running window keeps its start; sending it back would be refused.
       const { starts_at, ...rest } = payload
-      await api.update(editingId.value, isRunning.value ? rest : payload)
+      await api.update(editingId.value, editingRunning.value ? rest : payload)
       $showToast('Maintenance window updated.')
     }
     dialog.value = false
@@ -298,13 +310,19 @@ async function save() {
 
 // ── End / cancel ──────────────────────────────────────────────────────────
 
-const confirm = reactive({ open: false, kind: '' as 'end' | 'cancel' | '' })
+const confirm = reactive({ open: false, kind: '' as 'end' | 'cancel' | '', target: null as MaintenanceWindow | null })
 
-function askEnd() { confirm.kind = 'end'; confirm.open = true }
-function askCancel() { confirm.kind = 'cancel'; confirm.open = true }
+function askEnd(w: MaintenanceWindow | null = current.value) {
+  if (!w) return
+  confirm.kind = 'end'; confirm.target = w; confirm.open = true
+}
+function askCancel(w: MaintenanceWindow | null = current.value) {
+  if (!w) return
+  confirm.kind = 'cancel'; confirm.target = w; confirm.open = true
+}
 
 async function runConfirmed() {
-  const w = current.value
+  const w = confirm.target
   if (!w) return
   acting.value = true
   try {
@@ -331,7 +349,15 @@ const headers = [
   { title: 'Mode', key: 'mode', sortable: false },
   { title: 'Length', key: 'length', sortable: false },
   { title: 'Outcome', key: 'outcome', sortable: false },
+  { title: '', key: 'actions', sortable: false, align: 'end' as const },
 ]
+
+/** What a line may do, by where its window is in its life. */
+const rowPhase = (w: MaintenanceWindow) => (w.cancelledAt ? 'normal' : phaseOf(w, now.value))
+const canEdit = (w: MaintenanceWindow) => ['notice', 'lock'].includes(rowPhase(w))
+
+const viewing = ref<MaintenanceWindow | null>(null)
+const viewOpen = computed({ get: () => !!viewing.value, set: (v) => { if (!v) viewing.value = null } })
 
 function outcomeOf(w: MaintenanceWindow) {
   if (w.cancelledAt) return { label: 'Cancelled', color: 'grey' }
@@ -389,44 +415,41 @@ function outcomeOf(w: MaintenanceWindow) {
         </p>
 
         <div class="d-flex flex-wrap ga-3">
-          <template v-if="!current || phase === 'normal' || phase === 'completed'">
-            <v-btn color="error" variant="flat" prepend-icon="mdi-power" @click="openCreate(true)">
-              Activate maintenance now
-            </v-btn>
-            <v-btn color="primary" variant="tonal" prepend-icon="mdi-calendar-clock" @click="openCreate(false)">
-              Schedule a window
-            </v-btn>
-            <v-btn
-              v-if="phase === 'completed'"
-              variant="text" prepend-icon="mdi-close"
-              :loading="acting" @click="askCancel"
-            >Clear the completion notice</v-btn>
-          </template>
-
-          <template v-else-if="isRunning">
-            <v-btn color="success" variant="flat" prepend-icon="mdi-check" @click="askEnd">
+          <template v-if="isRunning">
+            <v-btn color="success" variant="flat" prepend-icon="mdi-check" @click="askEnd()">
               End maintenance now
             </v-btn>
-            <v-btn color="primary" variant="tonal" prepend-icon="mdi-clock-plus-outline" @click="openEdit">
+            <v-btn color="primary" variant="tonal" prepend-icon="mdi-clock-plus-outline" @click="current && openEdit(current)">
               Extend or change
             </v-btn>
           </template>
 
           <template v-else-if="isScheduled">
-            <v-btn color="primary" variant="tonal" prepend-icon="mdi-pencil" @click="openEdit">
+            <v-btn color="primary" variant="tonal" prepend-icon="mdi-pencil" @click="current && openEdit(current)">
               Edit the window
             </v-btn>
-            <v-btn color="error" variant="text" prepend-icon="mdi-cancel" @click="askCancel">
+            <v-btn color="error" variant="text" prepend-icon="mdi-cancel" @click="askCancel()">
               Cancel it
             </v-btn>
           </template>
+
+          <v-btn v-else-if="phase === 'completed'" variant="text" prepend-icon="mdi-close" :loading="acting" @click="askCancel()">
+            Clear the completion notice
+          </v-btn>
+
+          <v-btn v-if="!isRunning" color="error" variant="flat" prepend-icon="mdi-power" @click="openCreate(true)">
+            Activate maintenance now
+          </v-btn>
+          <v-btn color="primary" variant="tonal" prepend-icon="mdi-calendar-clock" @click="openCreate(false)">
+            Schedule a window
+          </v-btn>
         </div>
       </v-card-text>
     </v-card>
 
     <!-- ── History ────────────────────────────────────────────────────── -->
     <v-card rounded="lg" elevation="10">
-      <v-card-title class="text-h6 pt-5 px-5">Past windows</v-card-title>
+      <v-card-title class="text-h6 pt-5 px-5">Windows</v-card-title>
       <v-data-table :headers="headers" :items="history" :loading="loading" density="comfortable">
         <template #item.start="{ item }">
           <div class="font-weight-medium">{{ fmtDateTime(item.start) }}</div>
@@ -444,6 +467,24 @@ function outcomeOf(w: MaintenanceWindow) {
           <v-chip size="small" :color="outcomeOf(item).color" variant="tonal" label>
             {{ outcomeOf(item).label }}
           </v-chip>
+        </template>
+        <template #item.actions="{ item }">
+          <div class="d-flex justify-end ga-1">
+            <v-btn icon="mdi-eye-outline" size="small" variant="text" title="View" aria-label="View" @click="viewing = item" />
+            <v-btn v-if="canEdit(item)" icon="mdi-pencil-outline" size="small" variant="text" title="Edit" aria-label="Edit" @click="openEdit(item)" />
+            <v-btn
+              v-if="rowPhase(item) === 'lock'"
+              icon="mdi-stop-circle-outline" size="small" variant="text" color="success"
+              title="End now" aria-label="End now" @click="askEnd(item)"
+            />
+            <v-btn
+              v-if="rowPhase(item) === 'notice' || rowPhase(item) === 'completed'"
+              icon="mdi-cancel" size="small" variant="text" color="error"
+              :title="rowPhase(item) === 'completed' ? 'Clear the completion notice' : 'Cancel'"
+              :aria-label="rowPhase(item) === 'completed' ? 'Clear the completion notice' : 'Cancel'"
+              @click="askCancel(item)"
+            />
+          </div>
         </template>
         <template #no-data>
           <div class="pa-10 text-center">
@@ -464,70 +505,51 @@ function outcomeOf(w: MaintenanceWindow) {
         <v-card-text class="px-5">
           <!-- Mode -->
           <div class="text-subtitle-2 mb-2">What happens to users</div>
-          <v-btn-toggle v-model="form.mode" mandatory divided variant="outlined" class="mb-2 w-100">
+          <v-btn-toggle v-model="form.mode" mandatory divided variant="outlined" class="mb-5 w-100">
             <v-btn value="full" class="flex-grow-1" prepend-icon="mdi-lock-outline">Full lockout</v-btn>
-            <v-btn value="partial" class="flex-grow-1" prepend-icon="mdi-alert-outline">Partial</v-btn>
+            <v-btn value="partial" class="flex-grow-1" prepend-icon="mdi-alert-outline">Partial (banner only)</v-btn>
           </v-btn-toggle>
-          <p class="textSecondary text-body-2 mb-5">
-            <template v-if="form.mode === 'full'">
-              The whole HMIS is replaced by a maintenance page. Nobody can work.
-            </template>
-            <template v-else>
-              The HMIS stays fully usable; a warning banner tells users work is going on.
-            </template>
-          </p>
 
           <!-- Start -->
           <div class="text-subtitle-2 mb-2">Starts</div>
-          <v-radio-group v-if="editingId === null" v-model="form.startNow" inline density="compact" hide-details class="mb-2">
+          <v-radio-group v-if="!editing" v-model="form.startNow" inline density="compact" hide-details class="mb-2">
             <v-radio :value="true" label="Now" />
             <v-radio :value="false" label="At a set time" />
           </v-radio-group>
           <v-text-field
-            v-if="editingId !== null ? !isRunning : !form.startNow"
+            v-if="editing ? !editingRunning : !form.startNow"
             v-model="form.startAt"
             type="datetime-local"
+            :min="minStart"
             variant="outlined"
             density="compact"
             hint="East Africa Time"
             persistent-hint
+            :error-messages="startError"
             class="mb-4"
           />
-          <p v-else-if="editingId !== null && isRunning" class="textSecondary text-body-2 mb-4">
-            Started {{ fmtDateTime(current?.start ?? null) }} EAT — a running window's start cannot be moved.
+          <p v-else-if="editing && editingRunning" class="textSecondary text-body-2 mb-4">
+            Started {{ fmtDateTime(editing.start) }} EAT — a running window's start cannot be moved.
           </p>
 
-          <!-- Duration -->
-          <div class="text-subtitle-2 mb-2">Lasts</div>
-          <v-chip-group v-model="form.durationMinutes" mandatory selected-class="text-primary" class="mb-2">
-            <v-chip v-for="d in DURATIONS" :key="d.minutes" :value="d.minutes" variant="outlined" filter>
-              {{ d.label }}
-            </v-chip>
-          </v-chip-group>
+          <!-- Duration: minutes in, the end time comes out -->
           <v-text-field
-            v-if="form.durationMinutes === 0"
-            v-model="form.endAt"
-            type="datetime-local"
-            label="Ends at"
-            variant="outlined"
-            density="compact"
-            hint="East Africa Time"
+            v-model.number="form.durationMinutes"
+            type="number" min="1" :max="MAX_MINUTES"
+            label="Lasts"
+            suffix="minutes"
+            variant="outlined" density="compact"
+            :hint="endIso ? `Ends ${fmtDateTime(endIso)} EAT` : ''"
             persistent-hint
+            :error-messages="durationError || endError"
             class="mb-4"
           />
 
-          <!-- Notice + message -->
-          <v-text-field
-            v-model.number="form.noticeAfterMinutes"
-            type="number" min="0" max="1440"
-            label="Show “upgrade complete” for (minutes)"
-            variant="outlined" density="compact" class="mt-4"
-          />
           <v-textarea
             v-model="form.message"
             label="Message to users (optional)"
-            placeholder="e.g. Database upgrade and index rebuild."
-            variant="outlined" density="compact" rows="2" counter="500"
+            :placeholder="STATIC_MESSAGE[form.mode]" persistent-placeholder
+            variant="outlined" density="compact" rows="3" counter="500" maxlength="500"
           />
           <v-checkbox
             v-if="form.mode === 'full'"
@@ -539,11 +561,6 @@ function outcomeOf(w: MaintenanceWindow) {
             Nobody will be able to reach the HMIS, including you.
           </p>
 
-          <!-- Preview -->
-          <v-alert v-if="preview" type="info" variant="tonal" density="compact" class="mt-5">
-            <div class="text-body-2 preview">{{ preview }}</div>
-          </v-alert>
-
           <v-alert v-if="formError" type="error" variant="tonal" density="compact" class="mt-4">
             {{ formError }}
           </v-alert>
@@ -553,10 +570,44 @@ function outcomeOf(w: MaintenanceWindow) {
           <v-btn variant="text" :disabled="saving" @click="dialog = false">Cancel</v-btn>
           <v-btn
             :color="form.mode === 'full' ? 'error' : 'warning'"
-            variant="flat" :loading="saving" @click="save"
+            variant="flat" :loading="saving" :disabled="!canSave" @click="save"
           >
             {{ editingId === null ? (form.startNow ? 'Activate now' : 'Schedule') : 'Save changes' }}
           </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
+    <!-- ── View ───────────────────────────────────────────────────────── -->
+    <v-dialog v-model="viewOpen" max-width="480">
+      <v-card v-if="viewing" rounded="lg">
+        <v-card-title class="text-h6 pt-5 px-5 d-flex align-center ga-3">
+          Maintenance window
+          <v-chip size="small" :color="outcomeOf(viewing).color" variant="tonal" label>{{ outcomeOf(viewing).label }}</v-chip>
+        </v-card-title>
+        <v-card-text class="px-5 text-body-2">
+          <div class="mb-3">
+            <div class="font-weight-medium text-body-1">
+              {{ fmtDateTime(viewing.start) }} → {{ fmtTime(viewing.end) }} EAT
+              <span class="textSecondary">({{ humanDuration(Date.parse(viewing.end) - Date.parse(viewing.start)) }})</span>
+            </div>
+          </div>
+          <div class="mb-2">
+            <template v-if="viewing.mode === 'full'">
+              Full lockout.
+              <template v-if="viewing.allowSuperadminBypass">Superadmins can still get in.</template>
+              <template v-else>Nobody can get in, superadmins included.</template>
+            </template>
+            <template v-else>Partial: everyone keeps working behind a warning banner.</template>
+          </div>
+          <div class="mb-2">Message: {{ viewing.message ? `“${viewing.message}”` : 'the standard text' }}</div>
+          <div class="mb-2">“Upgrade complete” notice: {{ viewing.noticeAfterMinutes }} minutes after it ends.</div>
+          <div v-if="viewing.cancelledAt" class="mb-2">Cancelled {{ fmtDateTime(viewing.cancelledAt) }} EAT.</div>
+          <div class="textSecondary">Created {{ fmtDateTime(viewing.createdAt) }} EAT</div>
+        </v-card-text>
+        <v-card-actions class="px-5 pb-5">
+          <v-spacer />
+          <v-btn variant="text" @click="viewing = null">Close</v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -570,7 +621,7 @@ function outcomeOf(w: MaintenanceWindow) {
         <v-card-text class="px-5 textSecondary">
           <template v-if="confirm.kind === 'end'">
             The HMIS comes back for everyone within a minute, and users see a
-            “system upgrade complete” notice for {{ current?.noticeAfterMinutes ?? 30 }} minutes.
+            “system upgrade complete” notice for {{ confirm.target?.noticeAfterMinutes ?? 30 }} minutes.
           </template>
           <template v-else>
             The window disappears. Users stop seeing the advance notice straight away.
@@ -593,5 +644,4 @@ function outcomeOf(w: MaintenanceWindow) {
 
 <style scoped>
 .ga-3 { gap: 12px; }
-.preview { white-space: pre-line; }
 </style>
