@@ -15,7 +15,6 @@ export interface MaintenanceWindow {
   noticeAfterMinutes: number
   message: string | null
   bypassRoles: string[]
-  allowSuperadminBypass: boolean
   cancelledAt: string | null
   createdBy: number | null
   createdAt: string
@@ -35,7 +34,6 @@ export interface MaintenanceWindowInput {
   ends_at: string
   notice_after_minutes?: number
   message?: string | null
-  allow_superadmin_bypass?: boolean
 }
 
 /**
