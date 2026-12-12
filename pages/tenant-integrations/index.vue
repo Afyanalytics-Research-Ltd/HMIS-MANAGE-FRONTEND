@@ -40,6 +40,11 @@ const resolvingTenant = ref(false)
 const coreOrgId = computed(() =>
   auth.isPlatformUser ? ((route.query.coreOrgId as string) || null) : (ownTenant.value?.coreOrgId ?? null),
 )
+// The hospital it was opened from: tells the backend which system's
+// integration service to use (core ids repeat across systems).
+const hospitalId = computed(() =>
+  auth.isPlatformUser ? ((route.query.hospitalId as string) || null) : null,
+)
 const tenantName = computed(() =>
   auth.isPlatformUser ? ((route.query.name as string) || null) : (ownTenant.value?.name ?? null),
 )
@@ -101,7 +106,7 @@ async function load() {
 
   loading.value = true
   try {
-    const res = await api.list(coreOrgId.value)
+    const res = await api.list(coreOrgId.value, hospitalId.value)
     integrations.value = res.data
     catalog.value = res.catalog
     for (const i of res.data) {
@@ -201,7 +206,7 @@ async function saveEnv(i: TenantIntegrationV3, f: EnvForm) {
       is_active: f.is_active,
       variables,
       secret_keys: secretKeys,
-    })
+    }, hospitalId.value)
     forms[key] = formFrom(f.code, saved)
     if (i.status === 'draft') i.status = 'active'
     $showToast(`${i.name} — ${f.name} saved to the integration service.`)
@@ -218,7 +223,7 @@ async function removeEnv(i: TenantIntegrationV3, f: EnvForm) {
     if (!confirm(`Remove the ${f.name} environment of ${i.name}? Its variables are deleted too.`) || !coreOrgId.value) return
     removing.value = key
     try {
-      await api.removeEnvironment(coreOrgId.value, f.code, f.env)
+      await api.removeEnvironment(coreOrgId.value, f.code, f.env, hospitalId.value)
       $showToast(`${f.name} removed.`)
     } catch (e: any) {
       $showToast(e?.response?.data?.message || 'Failed to remove.')

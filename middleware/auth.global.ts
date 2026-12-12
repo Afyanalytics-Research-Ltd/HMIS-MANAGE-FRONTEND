@@ -25,13 +25,18 @@ const ROLE_ROUTES: { prefix: string; roles: string[] }[] = [
   // Per-environment integration variables in the V3 integration-service —
   // same roles as the backend's TenantIntegrationController::authorize.
   { prefix: '/tenant-integrations', roles: ['system_admin', 'hospital_admin', 'provisioning_admin'] },
+  // Integrations to other platforms, not tied to any hospital — system admin
+  // only, like the backend's external-platforms routes.
+  { prefix: '/external-platforms', roles: ['system_admin'] },
   { prefix: '/my-test-cases', roles: ['developer', 'tester', 'provisioning_admin'] }, // authors' own submissions
   { prefix: '/test-cases/new', roles: ['developer', 'tester', 'provisioning_admin'] }, // authoring only
   { prefix: '/test-cases', roles: ['developer', 'tester', 'qa', 'provisioning_admin'] },
   { prefix: '/test-approvals', roles: ['developer', 'system_admin'] }, // devs approve too
   { prefix: '/systems', roles: ['system_admin'] },
+  { prefix: '/maintenance', roles: ['system_admin'] }, // can take the HMIS offline
   { prefix: '/settings', roles: ['system_admin'] },
   { prefix: '/tester-activity', roles: ['system_admin'] },
+  { prefix: '/sha-claims', roles: ['system_admin'] }, // cross-tenant claim visibility
   // /run-history is open to all platform users — no rule needed.
   { prefix: '/feedback-admin', roles: ['system_admin'] },
   { prefix: '/users', roles: ['system_admin'] },
@@ -71,6 +76,12 @@ export default defineNuxtRouteMiddleware(async (to) => {
     // we don't know their role — skip client-side gating rather than misroute
     // them to /dashboard. The API enforces permissions on every request anyway.
     if (!auth.user) return
+
+    // The Admin console is root-admin only — the one area a system admin's
+    // bypass below does not open.
+    if ((to.path === '/admin' || to.path.startsWith('/admin/')) && !auth.isRootAdmin) {
+      return navigateTo('/dashboard')
+    }
 
     // System admin is a superuser — every route is allowed.
     if (!auth.isSystemAdmin) {

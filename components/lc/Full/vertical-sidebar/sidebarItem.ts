@@ -17,6 +17,8 @@ export interface menu {
     // Account types allowed to see this item. Omit = visible to everyone.
     // Values: 'developer' | 'tester' | 'qa' | 'provisioning_admin' | 'hospital_admin'
     roles?: string[];
+    // Root admin only — hidden from everyone else, system admins included.
+    rootOnly?: boolean;
 }
 
 // HMIS Tenant Management Platform navigation.
@@ -54,6 +56,14 @@ const sidebarItem: menu[] = [
                 roles: ['system_admin', 'hospital_admin', 'provisioning_admin'],
             },
             {
+                title: 'External Platforms',
+                icon: 'link-circle-line-duotone',
+                to: '/external-platforms',
+                // Other platforms we are integrated to, on their own (not tied
+                // to any hospital). Their configuration holds credentials.
+                roles: ['system_admin'],
+            },
+            {
                 title: 'Users',
                 icon: 'users-group-rounded-line-duotone',
                 to: '/users',
@@ -89,6 +99,14 @@ const sidebarItem: menu[] = [
                 roles: ['system_admin'],
             },
             {
+                title: 'System Maintenance',
+                icon: 'settings-line-duotone',
+                to: '/maintenance',
+                // Takes the whole HMIS offline — system admin only, matching the
+                // platform:system_admin gate on every write route.
+                roles: ['system_admin'],
+            },
+            {
                 title: 'Settings',
                 icon: 'settings-line-duotone',
                 to: '/settings',
@@ -100,6 +118,14 @@ const sidebarItem: menu[] = [
                 icon: 'chart-2-line-duotone',
                 to: '/tester-activity',
                 // System admin tracks testers' create/pass/fail journey.
+                roles: ['system_admin'],
+            },
+            {
+                title: 'SHA Claims',
+                icon: 'bill-list-line-duotone',
+                to: '/sha-claims',
+                // Cross-tenant read of every hospital's SHA claims — system
+                // admin only, per docs/standards/multitenancy-standards.md §3.
                 roles: ['system_admin'],
             },
             {
@@ -128,6 +154,13 @@ const sidebarItem: menu[] = [
                 to: '/work',
                 // Developers see their own assigned work; system admin sees all.
                 roles: ['developer', 'system_admin'],
+            },
+            {
+                title: 'Admin',
+                icon: 'shield-user-line-duotone',
+                to: '/admin',
+                // Root admin's console: admins, issue statistics, audit log.
+                rootOnly: true,
             },
         ],
     },

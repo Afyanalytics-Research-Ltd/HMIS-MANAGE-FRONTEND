@@ -55,7 +55,9 @@ export interface SaveEnvironmentPayload {
 /**
  * Tenant integrations in the V3 integration-service, through hmis-manage
  * (which checks access and signs the calls). Keyed by the tenant's
- * core-service organization id.
+ * core-service organization id. Core ids repeat across systems, so the
+ * hospital's id goes along when known (?hospital_id=): the call then reaches
+ * the integration-service of that hospital's system.
  *   GET    /v1/platform/tenant-integrations/{coreOrgId}
  *   PUT    /v1/platform/tenant-integrations/{coreOrgId}/{code}/environments/{env}
  *   DELETE /v1/platform/tenant-integrations/{coreOrgId}/{code}/environments/{env}
@@ -63,22 +65,26 @@ export interface SaveEnvironmentPayload {
 export function useTenantIntegrationsApi() {
   const { $axios } = useNuxtApp()
 
-  async function list(coreOrgId: string): Promise<{ data: TenantIntegrationV3[]; catalog: CatalogIntegration[] }> {
-    const { data } = await $axios.get(`/v1/platform/tenant-integrations/${encodeURIComponent(coreOrgId)}`)
+  const of = (hospitalId?: string | null) => ({ params: hospitalId ? { hospital_id: hospitalId } : {} })
+
+  async function list(coreOrgId: string, hospitalId?: string | null): Promise<{ data: TenantIntegrationV3[]; catalog: CatalogIntegration[] }> {
+    const { data } = await $axios.get(`/v1/platform/tenant-integrations/${encodeURIComponent(coreOrgId)}`, of(hospitalId))
     return { data: data.data ?? [], catalog: data.catalog ?? [] }
   }
 
-  async function saveEnvironment(coreOrgId: string, code: string, env: string, payload: SaveEnvironmentPayload): Promise<TenantEnvironment> {
+  async function saveEnvironment(coreOrgId: string, code: string, env: string, payload: SaveEnvironmentPayload, hospitalId?: string | null): Promise<TenantEnvironment> {
     const { data } = await $axios.put(
       `/v1/platform/tenant-integrations/${encodeURIComponent(coreOrgId)}/${encodeURIComponent(code)}/environments/${encodeURIComponent(env)}`,
       payload,
+      of(hospitalId),
     )
     return data.data
   }
 
-  async function removeEnvironment(coreOrgId: string, code: string, env: string): Promise<void> {
+  async function removeEnvironment(coreOrgId: string, code: string, env: string, hospitalId?: string | null): Promise<void> {
     await $axios.delete(
       `/v1/platform/tenant-integrations/${encodeURIComponent(coreOrgId)}/${encodeURIComponent(code)}/environments/${encodeURIComponent(env)}`,
+      of(hospitalId),
     )
   }
 

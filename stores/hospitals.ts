@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { useHospitalsApi } from '~/composables/useHospitalsApi'
-import type { CoreOrganization, CreateAdminPayload, CreateHospitalPayload, CreateHospitalResponse, ExistingCoreAccount, Hospital, HospitalDetail, HospitalFacilityPayload, PaginationMeta, ProvisionAdminResponse, SystemRelease, RetryProvisioningResponse, SeedingStatusResponse, SimilarOrganization, TerminalHospital, UpdateAdminPayload, UpdateHospitalPayload, V3Target, LinkCorePayload } from '~/types/hospital'
+import type { CoreOrganization, CreateAdminPayload, CreateHospitalPayload, CreateHospitalResponse, ExistingCoreAccount, Hospital, HospitalDetail, HospitalFacilityPayload, PaginationMeta, ProvisionAdminResponse, SystemRelease, RetryProvisioningResponse, SeedingStatusResponse, SeedPhase, SimilarOrganization, TerminalHospital, UpdateAdminPayload, UpdateHospitalPayload, V3Target, LinkCorePayload } from '~/types/hospital'
 export const useHospitalsStore = defineStore('hospitals', () => {
   const api = useHospitalsApi()
 
@@ -23,6 +23,14 @@ export const useHospitalsStore = defineStore('hospitals', () => {
   // Final polled status of the most recent seedReferenceData() ("Seed
   // Facility" button) run.
   const lastSeedResult = ref<SeedingStatusResponse | null>(null)
+  // Live state of the run being polled, for the inline status line on the
+  // seed card: queued with a worker alive, queued with NO worker (the
+  // 2026-11 outage — runs sat in pending for a week), or running.
+  const seedPhase = ref<SeedPhase | null>(null)
+  const seedWaitingSeconds = ref<number | null>(null)
+  // Seeding errors live apart from the page-wide `error` so they render on
+  // the seed card instead of hijacking the alert at the top of the page.
+  const seedError = ref('')
   // id of the admin currently being provisioned, if any (drives a per-row spinner).
   const provisioningAdminId = ref<number | null>(null)
   // Most recent provisionAdmin() result — carries the one-time temp password.
@@ -229,7 +237,11 @@ export const useHospitalsStore = defineStore('hospitals', () => {
   // one request is what lets `seeding` stay accurate for however long the
   // run actually takes, rather than the button reporting "Failed" the
   // moment an arbitrary client timeout elapses on a run that's still going.
+  // Polls start at 3s and back off ×1.5 to a 15s ceiling — a normal run
+  // finishes in ~1.5 min, so early polls stay snappy while a long queue
+  // wait doesn't hammer the API (113 polls in 10 min on run 789).
   const SEEDING_POLL_INTERVAL_MS = 3000
+  const SEEDING_POLL_MAX_INTERVAL_MS = 15000
   const SEEDING_POLL_TIMEOUT_MS = 10 * 60 * 1000
 
   // A poll GET can fail for reasons that have nothing to do with the
@@ -247,52 +259,143 @@ export const useHospitalsStore = defineStore('hospitals', () => {
   // already succeeded or was still correctly in progress.
   const SEEDING_POLL_MAX_CONSECUTIVE_ERRORS = 3
 
-  async function seedReferenceData(id: string) {
-    seeding.value = true
-    error.value = ''
-    lastSeedResult.value = null
+  // The run id is kept in sessionStorage per hospital so a page refresh (or
+  // coming back to the hospital) re-attaches to the run instead of losing it
+  // — re-clicking used to queue another identical job each time.
+  const seedRunKey = (orgId: string) => `seeding:run:${orgId}`
+
+  function rememberSeedRun(orgId: string, runId: number) {
+    if (typeof window === 'undefined') return
+    try { sessionStorage.setItem(seedRunKey(orgId), String(runId)) } catch { /* storage unavailable */ }
+  }
+
+  function forgetSeedRun(orgId: string) {
+    if (typeof window === 'undefined') return
+    try { sessionStorage.removeItem(seedRunKey(orgId)) } catch { /* storage unavailable */ }
+  }
+
+  function storedSeedRun(orgId: string): number | null {
+    if (typeof window === 'undefined') return null
     try {
-      const started = await api.seedReferenceData(id)
-      const runId = started.seeding_run_id
+      const raw = sessionStorage.getItem(seedRunKey(orgId))
+      const runId = raw ? Number(raw) : NaN
+      if (Number.isInteger(runId) && runId > 0) return runId
+      if (raw) sessionStorage.removeItem(seedRunKey(orgId))
+    } catch { /* storage unavailable */ }
+    return null
+  }
 
-      const deadline = Date.now() + SEEDING_POLL_TIMEOUT_MS
-      let consecutiveErrors = 0
+  // Bumped whenever polling starts or the page moves to another hospital;
+  // a loop whose token is stale stops, so hospital A's run can never write
+  // its result onto hospital B's page.
+  let seedPollToken = 0
 
-      while (Date.now() < deadline) {
-        let status
-        try {
-          status = await api.getSeedingStatus(id, runId)
-          consecutiveErrors = 0
-        } catch (pollErr) {
-          consecutiveErrors++
-          if (consecutiveErrors >= SEEDING_POLL_MAX_CONSECUTIVE_ERRORS) {
-            // Several polls in a row failed to even reach the server — that's
-            // a real connectivity problem worth surfacing, distinct from the
-            // run's own outcome, which may still be fine.
-            throw pollErr
-          }
-          await new Promise((resolve) => setTimeout(resolve, SEEDING_POLL_INTERVAL_MS))
-          continue
+  function resetSeeding() {
+    seedPollToken++
+    seeding.value = false
+    seedPhase.value = null
+    seedWaitingSeconds.value = null
+    seedError.value = ''
+    lastSeedResult.value = null
+  }
+
+  async function pollSeedingRun(orgId: string, runId: number, token: number) {
+    const deadline = Date.now() + SEEDING_POLL_TIMEOUT_MS
+    let consecutiveErrors = 0
+    let interval = SEEDING_POLL_INTERVAL_MS
+    const wait = async () => {
+      await new Promise((resolve) => setTimeout(resolve, interval))
+      interval = Math.min(Math.round(interval * 1.5), SEEDING_POLL_MAX_INTERVAL_MS)
+    }
+
+    while (Date.now() < deadline) {
+      if (token !== seedPollToken) return { success: false as const, cancelled: true as const }
+
+      let status: SeedingStatusResponse
+      try {
+        status = await api.getSeedingStatus(orgId, runId)
+        consecutiveErrors = 0
+      } catch (pollErr: any) {
+        // The run is gone (e.g. a stale id from an old session) — stop
+        // tracking it rather than reporting a connectivity problem.
+        if (pollErr?.response?.status === 404) {
+          forgetSeedRun(orgId)
+          return { success: false as const, cancelled: true as const }
         }
-
-        if (status.status === 'success' || status.status === 'failed') {
-          lastSeedResult.value = status
-          if (status.status === 'failed') error.value = status.error || 'Seeding failed.'
-          return { success: status.status === 'success', data: status }
+        consecutiveErrors++
+        if (consecutiveErrors >= SEEDING_POLL_MAX_CONSECUTIVE_ERRORS) {
+          // Several polls in a row failed to even reach the server — that's
+          // a real connectivity problem worth surfacing, distinct from the
+          // run's own outcome, which may still be fine.
+          throw pollErr
         }
-
-        await new Promise((resolve) => setTimeout(resolve, SEEDING_POLL_INTERVAL_MS))
+        await wait()
+        continue
       }
 
-      error.value = 'Seeding is taking longer than expected — check back shortly, it may still complete.'
-      return { success: false as const }
+      if (token !== seedPollToken) return { success: false as const, cancelled: true as const }
+
+      if (status.status === 'success' || status.status === 'failed') {
+        forgetSeedRun(orgId)
+        seedPhase.value = null
+        lastSeedResult.value = status
+        if (status.status === 'failed') seedError.value = status.error || 'Seeding failed.'
+        return { success: status.status === 'success', data: status }
+      }
+
+      seedWaitingSeconds.value = status.waiting_seconds ?? null
+      seedPhase.value = status.status === 'running'
+        ? 'running'
+        // worker_alive is absent on an older API — treat that as "waiting".
+        : status.worker_alive === false ? 'no-worker' : 'waiting'
+
+      await wait()
+    }
+
+    seedError.value = seedPhase.value === 'no-worker'
+      ? 'Seeding has not started: no queue worker is running. Ask ops to check the manage-queue service. The run will be marked failed automatically if no worker picks it up.'
+      : 'Seeding is still in progress. Reopen this hospital later to see the result.'
+    return { success: false as const }
+  }
+
+  async function trackSeedingRun(orgId: string, start: () => Promise<number | null>) {
+    const token = ++seedPollToken
+    seeding.value = true
+    seedError.value = ''
+    seedPhase.value = 'waiting'
+    seedWaitingSeconds.value = null
+    lastSeedResult.value = null
+    try {
+      const runId = await start()
+      if (runId === null) return { success: false as const }
+      rememberSeedRun(orgId, runId)
+      return await pollSeedingRun(orgId, runId, token)
     } catch (err: any) {
-      error.value = err?.response?.data?.message
-        || 'Lost connection while checking seeding status — the run may still complete. Refresh in a moment to check.'
+      if (token === seedPollToken) {
+        seedError.value = err?.response?.data?.message
+          || 'Lost connection while checking seeding status. The run may still finish; reopen this hospital in a moment to check.'
+      }
       return { success: false as const }
     } finally {
-      seeding.value = false
+      if (token === seedPollToken) {
+        seeding.value = false
+        if (!lastSeedResult.value && !seedError.value) seedPhase.value = null
+      }
     }
+  }
+
+  // "Seed Facility". If a run is already in flight for this hospital the API
+  // returns that run (reused: true) and we simply attach to it.
+  function seedReferenceData(id: string) {
+    return trackSeedingRun(id, async () => (await api.seedReferenceData(id)).seeding_run_id)
+  }
+
+  // Re-attach to a run started earlier in this browser session (page
+  // refresh, or navigating away and back). No-op when there is none.
+  function resumeSeeding(id: string) {
+    const runId = storedSeedRun(id)
+    if (runId === null) return Promise.resolve({ success: false as const })
+    return trackSeedingRun(id, async () => runId)
   }
 
   async function provisionAdmin(orgId: string, userId: number) {
@@ -495,10 +598,10 @@ export const useHospitalsStore = defineStore('hospitals', () => {
     items, meta, current, loading, error, saving, retrying, togglingStatus, fieldErrors,
     provisioningAdminId, lastAdminProvisionResult, updatingAdminId, lastAdminUpdateResult, addingAdmin, addingFacility, linkingCore, provisioningFacilityId, removingAdminId,
     pendingCoreAccountLink, linkingAdmin,
-    lastCreateResult, lastRetryResult, seeding, lastSeedResult,
+    lastCreateResult, lastRetryResult, seeding, lastSeedResult, seedPhase, seedWaitingSeconds, seedError,
     coreOrganizations, loadingCoreOrganizations, v3Targets, releases, fetchReleases,
     terminalItems, loadingTerminal, terminalError, terminalUnavailable, fetchTerminal,
-    listUnavailable, fetchList, fetchOne, create, update, retryProvisioning, seedReferenceData, provisionAdmin, linkAdmin, cancelCoreAccountLink, updateAdmin, addAdmin, addFacility, provisionFacility, linkCore, removeAdmin, setActive,
+    listUnavailable, fetchList, fetchOne, create, update, retryProvisioning, seedReferenceData, resumeSeeding, resetSeeding, provisionAdmin, linkAdmin, cancelCoreAccountLink, updateAdmin, addAdmin, addFacility, provisionFacility, linkCore, removeAdmin, setActive,
     fetchCoreOrganizations, fetchV3Targets,
   }
 })

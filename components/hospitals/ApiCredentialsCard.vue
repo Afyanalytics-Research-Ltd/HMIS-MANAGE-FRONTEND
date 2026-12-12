@@ -5,7 +5,7 @@ import { useApiCredentialsApi, type ApiCredential, type IssuedApiCredential } fr
 
 // FieldMatch sign-ins for this hospital. The username + password are what its
 // people sign in to FieldMatch with; signing in gives FieldMatch a bearer
-// token for this hospital's catalogue and price endpoints (erp-platform-3.0
+// token for this hospital's catalogue, price and stock endpoints (erp-platform-3.0
 // docs/FIELDMATCH_INTEGRATION.md). The password is shown once, right after it
 // is created or reset, and is never retrievable again.
 const props = defineProps<{ hospitalId: string; hospitalName: string }>()
@@ -13,13 +13,17 @@ const props = defineProps<{ hospitalId: string; hospitalName: string }>()
 const api = useApiCredentialsApi()
 const { $showToast } = useNuxtApp()
 
+// Every sign-in has every scope core-service can issue - hmis-manage gives
+// them all on create and tops up a sign-in missing one - so they are only
+// shown here, never chosen.
 const PERMISSION_LABELS: Record<string, string> = {
   read_products: 'Read products & stores',
   write_product_prices: 'Update prices / create products',
+  write_stock: 'Update stock (quantity, batch, expiry)',
+  write_stock_counts: 'Apply stock takes (counted journal)',
 }
 
 const credentials = ref<ApiCredential[]>([])
-const issuable = ref<string[]>([])
 const loading = ref(false)
 const loadError = ref('')
 
@@ -29,7 +33,6 @@ async function load() {
   try {
     const res = await api.list(props.hospitalId)
     credentials.value = res.data
-    issuable.value = res.issuable_permissions
   } catch (err: any) {
     loadError.value = err?.response?.data?.message || 'Failed to load FieldMatch sign-ins.'
   } finally {
@@ -42,13 +45,12 @@ onMounted(load)
 // ── Create ──────────────────────────────────────────────────────────────
 const createDialog = ref(false)
 const creating = ref(false)
-const createForm = reactive({ name: '', login_username: '', permissions: [] as string[] })
+const createForm = reactive({ name: '', login_username: '' })
 const createErrors = ref<Record<string, string[]>>({})
 
 function openCreate() {
   createForm.name = `FieldMatch — ${props.hospitalName}`
   createForm.login_username = ''
-  createForm.permissions = [...issuable.value]
   createErrors.value = {}
   createDialog.value = true
 }
@@ -59,7 +61,6 @@ async function submitCreate() {
   try {
     const issued = await api.create(props.hospitalId, {
       name: createForm.name.trim(),
-      permissions: createForm.permissions,
       ...(createForm.login_username.trim() ? { login_username: createForm.login_username.trim().toLowerCase() } : {}),
     })
     createDialog.value = false
@@ -141,7 +142,7 @@ function formatDate(d: string | null) {
         <div>
           <p class="text-subtitle-1 font-weight-semibold mb-1">FieldMatch sign-in</p>
           <p class="text-body-2 textSecondary mb-0">
-            Username and password this hospital's team signs in to FieldMatch with — it lets FieldMatch read the product catalogue and update prices.
+            Username and password this hospital's team signs in to FieldMatch with — it lets FieldMatch read the product catalogue, update prices and send stock counts.
           </p>
         </div>
         <v-btn color="primary" variant="tonal" prepend-icon="mdi-account-key" :disabled="loading || !!loadError" @click="openCreate">
@@ -208,20 +209,16 @@ function formatDate(d: string | null) {
           v-model="createForm.login_username" label="Username (optional)" variant="outlined" density="comfortable" class="mb-3"
           hint="Lowercase letters, numbers, dots, dashes, underscores. Leave blank to generate one." persistent-hint
           :error-messages="createErrors.login_username || []" />
-        <p class="text-body-2 font-weight-medium mb-1">Access</p>
-        <v-checkbox
-          v-for="p in issuable" :key="p" v-model="createForm.permissions" :value="p"
-          :label="PERMISSION_LABELS[p] || p" density="compact" hide-details />
-        <p v-if="createErrors.permissions" class="text-caption text-error mt-1 mb-0">{{ createErrors.permissions[0] }}</p>
         <p class="text-caption textSecondary mt-3 mb-0">
-          Scoped to <strong>{{ hospitalName }}</strong> only. The password is shown once after creating.
+          Scoped to <strong>{{ hospitalName }}</strong> only, with full FieldMatch access (prices, stock and stock takes).
+          The password is shown once after creating.
         </p>
       </v-card-text>
       <v-card-actions>
         <v-spacer />
         <v-btn variant="text" :disabled="creating" @click="createDialog = false">Cancel</v-btn>
         <v-btn color="primary" variant="flat" :loading="creating"
-          :disabled="!createForm.name.trim() || !createForm.permissions.length" @click="submitCreate">
+          :disabled="!createForm.name.trim()" @click="submitCreate">
           Create
         </v-btn>
       </v-card-actions>
@@ -250,7 +247,7 @@ function formatDate(d: string | null) {
       <v-card-title class="text-h6">Copy the sign-in now</v-card-title>
       <v-card-text>
         <v-alert type="warning" variant="tonal" density="compact" class="mb-4">
-          The password will not be shown again. Anyone holding it can read and change this hospital's product prices through FieldMatch.
+          The password will not be shown again. Anyone holding it can read and change this hospital's product prices and stock through FieldMatch.
         </v-alert>
 
         <div class="d-flex align-center ga-2 mb-2">

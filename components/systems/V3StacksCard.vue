@@ -15,10 +15,12 @@ const stacks = ref<V3Stack[]>([])
 const loading = ref(false)
 const testing = ref<string | null>(null)
 
-const SERVICES: { key: V3ServiceKey; title: string; required: boolean; help: string }[] = [
-  { key: 'core', title: 'Core service', required: true, help: 'Organizations, facilities, users. Required.' },
-  { key: 'evaluation', title: 'Evaluation service', required: false, help: 'Procedure catalogue for Seed Facility. Optional.' },
-  { key: 'inventory', title: 'Inventory service', required: false, help: 'Product catalogue for Seed Facility. Optional.' },
+// tab: the short name in the Connections modal, so all four tabs fit.
+const SERVICES: { key: V3ServiceKey; title: string; tab: string; required: boolean; help: string }[] = [
+  { key: 'core', tab: 'Core', title: 'Core service', required: true, help: 'Organizations, facilities, users. Required.' },
+  { key: 'evaluation', tab: 'Evaluation', title: 'Evaluation service', required: false, help: 'Procedure catalogue for Seed Facility. Optional.' },
+  { key: 'inventory', tab: 'Inventory', title: 'Inventory service', required: false, help: 'Product catalogue for Seed Facility. Optional.' },
+  { key: 'integration', tab: 'Integration', title: 'Integration service', required: false, help: 'Holds the credentials, tenants and request log of the external platforms integrated to this system. Optional.' },
 ]
 
 async function load() {
@@ -58,12 +60,12 @@ const formError = ref('')
 const form = ref({
   key: '',
   label: '',
-  services: { core: emptyService(), evaluation: emptyService(), inventory: emptyService() } as Record<V3ServiceKey, ServiceForm>,
+  services: { core: emptyService(), evaluation: emptyService(), inventory: emptyService(), integration: emptyService() } as Record<V3ServiceKey, ServiceForm>,
 })
 
 function openAdd() {
   editing.value = null
-  form.value = { key: '', label: '', services: { core: emptyService(), evaluation: emptyService(), inventory: emptyService() } }
+  form.value = { key: '', label: '', services: { core: emptyService(), evaluation: emptyService(), inventory: emptyService(), integration: emptyService() } }
   tab.value = 'core'
   formError.value = ''
   dialog.value = true
@@ -77,7 +79,7 @@ function openEdit(stack: V3Stack) {
     secret: '',
     timeout: stack.services[k].timeout ?? '',
   })
-  form.value = { key: stack.key, label: stack.label, services: { core: svc('core'), evaluation: svc('evaluation'), inventory: svc('inventory') } }
+  form.value = { key: stack.key, label: stack.label, services: { core: svc('core'), evaluation: svc('evaluation'), inventory: svc('inventory'), integration: svc('integration') } }
   tab.value = 'core'
   formError.value = ''
   dialog.value = true
@@ -180,7 +182,7 @@ const canRemove = computed(() => !!editing.value?.has_overrides || (!!editing.va
 const headers = [
   { title: 'Stack', key: 'label', sortable: false },
   { title: 'Core service', key: 'core', sortable: false },
-  { title: 'Evaluation · Inventory', key: 'optional', sortable: false },
+  { title: 'Optional services', key: 'optional', sortable: false },
   { title: 'Hospitals', key: 'hospitals', sortable: false },
   { title: '', key: 'actions', sortable: false, align: 'end' as const },
 ]
@@ -197,7 +199,7 @@ onMounted(load)
     <v-card-item>
       <v-card-title>v3 stacks &amp; connections</v-card-title>
       <v-card-subtitle class="text-wrap">
-        The v3 ERP stacks hospitals can be provisioned into, picked per hospital when it's registered.
+        The v3 HMIS stacks hospitals can be provisioned into, picked per hospital when it's registered.
         Values set here override the server's .env.
       </v-card-subtitle>
       <template #append>
@@ -230,10 +232,10 @@ onMounted(load)
 
       <template #item.optional="{ item }">
         <div class="d-flex ga-1 flex-wrap">
-          <v-chip v-for="s in (['evaluation', 'inventory'] as const)" :key="s" size="x-small" label variant="tonal"
+          <v-chip v-for="s in (['evaluation', 'inventory', 'integration'] as const)" :key="s" size="x-small" label variant="tonal"
             :color="item.services[s].configured ? 'success' : 'grey'"
             :prepend-icon="item.services[s].configured ? 'mdi-check' : 'mdi-minus'">
-            {{ s === 'evaluation' ? 'Evaluation' : 'Inventory' }}
+            {{ s === 'evaluation' ? 'Evaluation' : s === 'inventory' ? 'Inventory' : 'Integration' }}
           </v-chip>
         </div>
       </template>
@@ -250,7 +252,7 @@ onMounted(load)
       </template>
     </v-data-table>
 
-    <v-dialog v-model="dialog" max-width="600">
+    <v-dialog v-model="dialog" max-width="680">
       <v-card rounded="lg">
         <v-card-title class="text-h6 pt-5 px-5">
           {{ editing ? `Connections · ${editing.label}` : 'Add a v3 stack' }}
@@ -268,8 +270,8 @@ onMounted(load)
             <v-text-field v-model="form.label" label="Name" placeholder="e.g. OKR" variant="outlined" density="comfortable" style="min-width:220px" />
           </div>
 
-          <v-tabs v-model="tab" color="primary" density="compact" class="mt-2 mb-4">
-            <v-tab v-for="s in SERVICES" :key="s.key" :value="s.key">{{ s.title }}</v-tab>
+          <v-tabs v-model="tab" color="primary" density="compact" show-arrows class="mt-2 mb-4">
+            <v-tab v-for="s in SERVICES" :key="s.key" :value="s.key">{{ s.tab }}</v-tab>
           </v-tabs>
 
           <template v-for="s in SERVICES" :key="s.key">
